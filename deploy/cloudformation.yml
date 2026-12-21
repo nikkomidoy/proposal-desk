@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Proposal Desk - one EC2 server running Docker Compose, a fixed IP and a private backup bucket.
+
+Parameters:
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: EC2 key pair for SSH. GitHub Actions deploys with its private half.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedPattern: "^t4g\\..+$"
+    Description: ARM (Graviton) size. t4g.small has the 2 GB the app and Postgres need.
+  UbuntuImage:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+
+Resources:
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 60 }]
+
+  # The server gets short-lived S3 credentials from this role, so no AWS keys are stored.
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: backups
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt BackupBucket.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${BackupBucket.Arn}/*"
+
+  ServerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ServerRole]
+
+  # Port 22 is open because GitHub Actions deploys from changing addresses. It is key-only.
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Proposal Desk web and SSH
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  # Holds the database on its own disk. Updating this stack later can pick a newer Ubuntu image,
+  # which replaces the server: review the change set first (see docs/aws-setup.md).
+  Server:
+    Type: AWS::EC2::Instance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageId: !Ref UbuntuImage
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref ServerProfile
+      SecurityGroupIds: [!GetAtt SecurityGroup.GroupId]
+      # Two hops, because the app reads the role's credentials from inside a container.
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+      Tags: [{ Key: Name, Value: proposal-desk }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -eux
+          curl -fsSL https://get.docker.com | sh
+          usermod -aG docker ubuntu
+          install -d -o ubuntu -g ubuntu /srv/proposal-desk /srv/proposal-desk/deploy
+
+  Address:
+    Type: AWS::EC2::EIP
+    Properties:
+      InstanceId: !Ref Server
+
+Outputs:
+  ServerIP:
+    Description: Point your domain's A record here. Also the SSH_HOST secret.
+    Value: !Ref Address
+  BackupBucket:
+    Description: DBBACKUP_BUCKET in .env.prod.
+    Value: !Ref BackupBucket

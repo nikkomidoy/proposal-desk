@@ -1,0 +1,46 @@
+[project]
+name = "proposal-desk"
+version = "0.1.0"
+description = "Finds matching Upwork jobs over MCP and drafts proposals for your approval."
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic>=2.24.0",
+    "cryptography>=51.0.1",
+    "django>=6.1,<7.0",
+    "django-axes[ipware]>=9.1.1",
+    "django-dbbackup>=5.4.5",
+    "django-environ>=0.14.0",
+    "django-storages[s3]>=1.14.6",
+    "django-tasks-db>=0.13.0",
+    "djangorestframework>=3.18.3",
+    "gunicorn>=26.2.0",
+    "httpx2>=2.18.1",
+    "mcp>=2.4.0,<3",
+    "psycopg[binary]>=3.3.6",
+    "pydantic>=2.13.5",
+    "whitenoise>=6.12.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-django>=4.14.0",
+    "ruff>=0.16.10",
+    "uvicorn>=0.40",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "DJ", "S", "SIM", "RUF"]
+ignore = ["E501", "S101", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+"config/settings/**" = ["F403", "F405", "S105"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+testpaths = ["tests"]
